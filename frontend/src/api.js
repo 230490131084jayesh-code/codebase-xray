@@ -1,4 +1,4 @@
-const BASE = import.meta.env.VITE_API_BASE_URL||/"api";
+const BASE = import.meta.env.VITE_API_BASE_URL || "https://codebase-xray.onrender.com";
 
 export async function uploadCodebase(file, onProgress) {
   const formData = new FormData();
