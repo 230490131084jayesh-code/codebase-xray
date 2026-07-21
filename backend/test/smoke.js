@@ -1,0 +1,110 @@
+import fs from 'fs/promises';
+import path from 'path';
+import { detectLanguages } from '../src/analyzer/detectors/languageDetector.js';
+import { ExpressAnalyzer } from '../src/analyzer/frameworks/express/ExpressAnalyzer.js';
+import { buildDependencyGraph } from '../src/analyzer/dependencyGraph.js';
+import { findDeadCode } from '../src/analyzer/deadCode.js';
+import { SecurityAnalyzer } from '../src/analyzer/security/SecurityAnalyzer.js';
+import { PerformanceAnalyzer } from '../src/analyzer/performance/PerformanceAnalyzer.js';
+import { scanFrontendApiCalls } from '../src/analyzer/frontend/smartApiScanner.js';
+import { ApiMappingEngine } from '../src/analyzer/engine/ApiMappingEngine.js';
+import { GraphBuilder } from '../src/analyzer/engine/GraphBuilder.js';
+import { ReportGenerator } from '../src/analyzer/report/ReportGenerator.js';
+
+const ROOT = process.argv[2] || path.resolve(import.meta.dirname, 'fixtures');
+const CODE_EXT = ['js', 'jsx', 'ts', 'tsx'];
+
+// Manual replacement for fileWalker.walkCodebase (avoids fast-glob, which
+// isn't installed in this offline sandbox). Same output shape.
+async function walk(dir, base = dir) {
+  const out = [];
+  const entries = await fs.readdir(dir, { withFileTypes: true });
+  for (const entry of entries) {
+    if (entry.name === 'node_modules' || entry.name === '.git') continue;
+    const abs = path.join(dir, entry.name);
+    if (entry.isDirectory()) {
+      out.push(...(await walk(abs, base)));
+    } else {
+      const ext = path.extname(entry.name).replace('.', '');
+      if (!CODE_EXT.includes(ext)) continue;
+      const stat = await fs.stat(abs);
+      out.push({ absPath: abs, relPath: path.relative(base, abs).replace(/\\/g, '/'), ext, sizeBytes: stat.size });
+    }
+  }
+  return out;
+}
+
+function assert(cond, msg) {
+  if (!cond) throw new Error(`ASSERTION FAILED: ${msg}`);
+  console.log(`  ok - ${msg}`);
+}
+
+async function main() {
+  console.log(`Running pipeline against fixture: ${ROOT}\n`);
+
+  const files = await walk(ROOT);
+  console.log(`Found ${files.length} source files`);
+
+  const languageInfo = detectLanguages(files);
+  console.log('Language breakdown:', languageInfo.breakdown.map(l => `${l.language} ${l.percent}%`).join(', '));
+
+  const backendResult = await new ExpressAnalyzer(ROOT, files).analyze();
+  const dependencyGraph = await buildDependencyGraph(ROOT, files);
+  const deadCode = await findDeadCode(ROOT, files, dependencyGraph, backendResult.entryPoints);
+  const security = await new SecurityAnalyzer(ROOT, files).analyze();
+  const performance = await new PerformanceAnalyzer(ROOT, files).analyze();
+  const frontendCalls = await scanFrontendApiCalls(ROOT, files);
+  const apiMapping = ApiMappingEngine.map(backendResult.routes, frontendCalls);
+  const graph = GraphBuilder.build({ files, dependencyGraph, backendResult, frontendCalls, apiMapping });
+  const report = ReportGenerator.generate({
+    languageInfo,
+    frameworkInfo: { primary: { framework: 'express', confidence: 0.95 }, all: [] },
+    backendResult, deadCode, security, performance, apiMapping,
+  });
+
+  console.log('\n--- Routes detected ---');
+  backendResult.routes.forEach(r => console.log(`  ${r.method} ${r.path} -> ${r.handlerName} [${r.file}:${r.line}]`));
+
+  console.log('\n--- Models detected ---');
+  backendResult.models.forEach(m => console.log(`  ${m.name} (${m.orm}) [${m.file}]`));
+
+  console.log('\n--- Dependency edges ---');
+  dependencyGraph.edges.forEach(e => console.log(`  ${e.from} -> ${e.to}`));
+
+  console.log('\n--- Dead code ---');
+  console.log('  orphan files:', deadCode.orphanFiles);
+
+  console.log('\n--- Security findings ---');
+  security.findings.forEach(f => console.log(`  [${f.severity}] ${f.rule} @ ${f.file}:${f.line}`));
+
+  console.log('\n--- API mapping ---');
+  console.log('  matched:', apiMapping.matched.map(m => `${m.call.method} ${m.call.path}`));
+  console.log('  unmatched frontend calls:', apiMapping.unmatchedFrontendCalls.map(c => `${c.method} ${c.path}`));
+
+  console.log('\n--- Report health score ---');
+  console.log('  score:', report.healthScore);
+
+  console.log('\n=== Assertions ===');
+  assert(backendResult.routes.length === 4, `expected 4 routes, got ${backendResult.routes.length}`);
+  assert(backendResult.routes.some(r => r.method === 'GET' && r.path === '/health'), 'GET /health detected');
+  assert(backendResult.routes.some(r => r.method === 'GET' && r.path === '/api/users'), 'GET /api/users (mount-prefixed) detected');
+  assert(backendResult.routes.some(r => r.method === 'GET' && r.path === '/api/users/:id'), 'GET /api/users/:id (mount-prefixed) detected');
+  assert(backendResult.models.length === 1 && backendResult.models[0].name === 'User', 'User model detected');
+  assert(dependencyGraph.edges.some(e => e.from === 'backend/server.js' && e.to === 'backend/routes/users.js'), 'server.js -> routes/users.js edge found');
+  assert(dependencyGraph.edges.some(e => e.from === 'backend/routes/users.js' && e.to === 'backend/models/User.js'), 'routes/users.js -> models/User.js edge found');
+  assert(deadCode.orphanFiles.includes('backend/legacyHelper.js'), 'legacyHelper.js correctly flagged as orphan/dead code');
+  assert(security.findings.some(f => f.rule === 'hardcoded-secret'), 'hardcoded API key flagged');
+  assert(security.findings.some(f => f.rule === 'sql-string-concat'), 'SQL string concatenation flagged');
+  assert(frontendCalls.length === 3, `expected 3 frontend calls, got ${frontendCalls.length}`);
+  assert(apiMapping.matched.length === 2, `expected 2 matched calls, got ${apiMapping.matched.length}`);
+  assert(apiMapping.unmatchedFrontendCalls.some(c => c.path === '/api/orders'), '/api/orders correctly flagged as unmatched');
+  assert(graph.nodes.length > 0 && graph.edges.length > 0, 'unified graph has nodes and edges');
+  assert(typeof report.healthScore === 'number' && report.healthScore < 100, 'health score penalized for real issues');
+
+  console.log('\nALL ASSERTIONS PASSED\n');
+}
+
+main().catch((err) => {
+  console.error('\nSMOKE TEST FAILED:', err.message);
+  process.exit(1);
+});
