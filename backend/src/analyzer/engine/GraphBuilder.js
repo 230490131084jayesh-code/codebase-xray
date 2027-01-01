@@ -6,7 +6,7 @@
  *
  * Output shape is designed to be easy to render in a force-directed
  * graph on the frontend (GraphView.jsx):
- * { nodes: [{ id, label, type, threatLevel, threatCount }], edges: [{ source, target, type }] }
+ * { nodes: [{ id, label, type, threatLevel, threatCount, findings }], edges: [{ source, target, type }] }
  */
 export class GraphBuilder {
   static build({ files, dependencyGraph, backendResult, frontendCalls, apiMapping, security = { findings: [] } }) {
@@ -17,8 +17,9 @@ export class GraphBuilder {
     for (const finding of security.findings || []) {
       const file = normalizePath(finding.file);
       if (!file) continue;
-      const current = threatByFile.get(file) || { threatLevel: 'safe', threatCount: 0 };
+      const current = threatByFile.get(file) || { threatLevel: 'safe', threatCount: 0, findings: [] };
       current.threatCount += 1;
+      current.findings.push(finding);
       if (threatRank(finding.severity) > threatRank(current.threatLevel)) {
         current.threatLevel = finding.severity;
       }
@@ -29,7 +30,7 @@ export class GraphBuilder {
       if (!nodes.has(id)) {
         const sourceFile = normalizePath(filePath || (type === 'file' ? id : null));
         const threat = threatByFile.get(sourceFile) ||
-          { threatLevel: 'safe', threatCount: 0 };
+          { threatLevel: 'safe', threatCount: 0, findings: [] };
         nodes.set(id, { id, label, type, ...(sourceFile ? { sourceFile } : {}), ...threat });
       }
     };
@@ -55,7 +56,7 @@ export class GraphBuilder {
     // Model nodes
     for (const model of backendResult.models) {
       const modelId = `model:${model.name}`;
-      addNode(modelId, model.name, 'model');
+      addNode(modelId, model.name, 'model', model.file);
       addNode(model.file, model.file.split('/').pop(), 'file');
       edges.push({ source: modelId, target: model.file, type: 'defined-in' });
     }
@@ -64,14 +65,14 @@ export class GraphBuilder {
     for (const { call, route } of apiMapping.matched) {
       const callId = `call:${call.file}:${call.line}`;
       const routeId = `route:${route.method}:${route.path}`;
-      addNode(callId, `${call.method} ${call.path}`, 'frontend-call');
+      addNode(callId, `${call.method} ${call.path}`, 'frontend-call', call.file);
       edges.push({ source: callId, target: routeId, type: 'calls' });
     }
 
     // Unmatched frontend calls still get nodes (flagged in UI as orphaned calls)
     for (const call of apiMapping.unmatchedFrontendCalls) {
       const callId = `call:${call.file}:${call.line}`;
-      addNode(callId, `${call.method} ${call.path}`, 'frontend-call-unmatched');
+      addNode(callId, `${call.method} ${call.path}`, 'frontend-call-unmatched', call.file);
     }
 
     return {

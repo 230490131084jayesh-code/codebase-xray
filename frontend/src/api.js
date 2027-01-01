@@ -16,10 +16,20 @@ export async function uploadCodebase(file, onProgress) {
   return res.json();
 }
 
-export async function analyzeRepository(repoUrl) {
+export async function analyzeRepository(repoUrl, githubToken = '') {
+  const headers = { 'Content-Type': 'application/json' };
+  if (githubToken) {
+    const isHttps = window.location.protocol === 'https:';
+    const isLoopback = ['localhost', '127.0.0.1', '[::1]'].includes(window.location.hostname);
+    if (!isHttps && !isLoopback) {
+      throw new Error('A GitHub token can only be sent over HTTPS (or local development).');
+    }
+    headers['X-GitHub-Token'] = githubToken;
+  }
+
   const res = await fetch(`${BASE}/analyze`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers,
     body: JSON.stringify({ repoUrl }),
   });
   if (!res.ok) {

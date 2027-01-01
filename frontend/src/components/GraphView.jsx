@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useEffect } from 'react';
+import React, { useMemo, useRef, useEffect, useState, useCallback } from 'react';
 import ForceGraph2D from 'react-force-graph-2d';
 
 const NODE_COLORS = {
@@ -13,6 +13,7 @@ const THREAT_COLORS = {
   high: { fill: '#451f27', stroke: '#ef4444' },
   medium: { fill: '#493c1b', stroke: '#facc15' },
   low: { fill: '#172c4a', stroke: '#3b82f6' },
+  safe: { fill: '#222a32', stroke: '#64748b' },
 };
 
 const THREAT_LEVEL_COLORS = {
@@ -25,11 +26,38 @@ const THREAT_LEVEL_COLORS = {
 export default function GraphView({ graph, findings = [], onThreatSelect }) {
   const containerRef = useRef(null);
   const fgRef = useRef(null);
+  const [viewMode, setViewMode] = useState('architecture');
+  const securityMode = viewMode === 'security';
 
   const graphData = useMemo(() => ({
     nodes: graph.nodes.map((n) => ({ ...n })),
     links: graph.edges.map((e) => ({ source: e.source, target: e.target, type: e.type })),
   }), [graph]);
+
+  const priorityNodes = useMemo(() => graph.nodes
+    .filter((node) => node.type === 'file' && node.threatCount > 0)
+    .sort((a, b) =>
+      threatRank(b.threatLevel) - threatRank(a.threatLevel) ||
+      b.threatCount - a.threatCount ||
+      a.id.localeCompare(b.id)
+    )
+    .slice(0, 5), [graph]);
+
+  const inspectNode = useCallback((node) => {
+    const nodeFindings = node.findings?.length
+      ? node.findings
+      : findings.filter((finding) =>
+        finding.file?.replace(/\\/g, '/') === (node.sourceFile || node.id)
+      );
+    const finding = [...nodeFindings].sort((a, b) =>
+      threatRank(b.severity) - threatRank(a.severity) || a.line - b.line
+    )[0];
+    if (finding) onThreatSelect?.(finding);
+  }, [findings, onThreatSelect]);
+
+  const drawGraphNode = useCallback((node, ctx, globalScale) => {
+    drawNode(node, ctx, globalScale, securityMode);
+  }, [securityMode]);
 
   useEffect(() => {
     if (fgRef.current) {
@@ -40,23 +68,43 @@ export default function GraphView({ graph, findings = [], onThreatSelect }) {
   return (
     <div>
       <h3 className="section-title">Dependency &amp; API graph</h3>
+      <div className="graph-mode-toolbar">
+        <div>
+          <strong>Explore your codebase</strong>
+          <span>{securityMode ? 'Threats are mapped to their source files.' : 'Follow modules, routes, and dependencies.'}</span>
+        </div>
+        <div className="graph-mode-switch" role="group" aria-label="Graph view mode">
+          <button
+            type="button"
+            className={!securityMode ? 'selected' : ''}
+            aria-pressed={!securityMode}
+            onClick={() => setViewMode('architecture')}
+          >
+            Architecture View
+          </button>
+          <button
+            type="button"
+            className={securityMode ? 'selected security-selected' : ''}
+            aria-pressed={securityMode}
+            onClick={() => setViewMode('security')}
+          >
+            Security Threat View
+          </button>
+        </div>
+      </div>
       <div className="graph-container scan-sweep" ref={containerRef}>
         <ForceGraph2D
           ref={fgRef}
           graphData={graphData}
           backgroundColor="#121820"
-          nodeLabel={(n) => `${n.type}: ${n.label} · ${n.threatLevel} threat (${n.threatCount || 0} finding${n.threatCount === 1 ? '' : 's'})`}
+          nodeLabel={(n) => securityMode
+            ? `${n.type}: ${n.label} · ${n.threatLevel} threat (${n.threatCount || 0} finding${n.threatCount === 1 ? '' : 's'})`
+            : `${n.type}: ${n.label}`}
           nodeColor={(n) => NODE_COLORS[n.type] || '#8b98a5'}
           nodeCanvasObjectMode={() => 'replace'}
-          nodeCanvasObject={drawNode}
+          nodeCanvasObject={drawGraphNode}
           onNodeClick={(node) => {
-            if (!['high', 'medium'].includes(node.threatLevel)) return;
-            const sourceFile = node.sourceFile || (node.type === 'file' ? node.id : null);
-            const finding = findings.find((item) =>
-              item.file?.replace(/\\/g, '/') === sourceFile &&
-              item.severity === node.threatLevel
-            );
-            if (finding) onThreatSelect?.(finding);
+            if (securityMode && node.threatLevel !== 'safe') inspectNode(node);
           }}
           nodeRelSize={4}
           linkColor={() => 'rgba(139, 152, 165, 0.35)'}
@@ -67,31 +115,63 @@ export default function GraphView({ graph, findings = [], onThreatSelect }) {
           cooldownTicks={80}
         />
         <div className="graph-legend">
-          <div className="graph-legend-group">
-            {Object.entries(NODE_COLORS).map(([type, color]) => (
-              <span key={type}>
-                <span className="legend-dot" style={{ background: color }} />
-                {type.replace('-', ' ')}
-              </span>
-            ))}
-          </div>
-          <div className="graph-legend-group" aria-label="Threat levels">
-            {Object.entries(THREAT_LEVEL_COLORS).map(([level, color]) => (
-              <span key={level}>
-                <span className="legend-dot threat-legend-dot" style={{ background: color }} />
-                {level}
-              </span>
-            ))}
-          </div>
+          {securityMode ? (
+            <div className="graph-legend-group" aria-label="Threat levels">
+              {Object.entries(THREAT_LEVEL_COLORS).map(([level, color]) => (
+                <span key={level}>
+                  <span className="legend-dot threat-legend-dot" style={{ background: color }} />
+                  {level}
+                </span>
+              ))}
+            </div>
+          ) : (
+            <div className="graph-legend-group">
+              {Object.entries(NODE_COLORS).map(([type, color]) => (
+                <span key={type}>
+                  <span className="legend-dot" style={{ background: color }} />
+                  {type.replace('-', ' ')}
+                </span>
+              ))}
+            </div>
+          )}
         </div>
       </div>
+      {securityMode && (
+        <section className="fix-priority-panel" aria-labelledby="fix-priority-title">
+          <div className="fix-priority-heading">
+            <div>
+              <h4 id="fix-priority-title">Fix these first</h4>
+              <p>Highest-severity files, prioritized by threat level.</p>
+            </div>
+            <span>TOP {priorityNodes.length}</span>
+          </div>
+          {priorityNodes.length ? (
+            <ol>
+              {priorityNodes.map((node) => {
+                const color = THREAT_COLORS[node.threatLevel]?.stroke || THREAT_COLORS.safe.stroke;
+                return (
+                  <li key={node.id}>
+                    <button onClick={() => inspectNode(node)}>
+                      <span className="fix-priority-level" style={{ color }}>{node.threatLevel}</span>
+                      <span className="fix-priority-file">{node.id}</span>
+                      <span className="fix-priority-count">{node.threatCount}</span>
+                    </button>
+                  </li>
+                );
+              })}
+            </ol>
+          ) : (
+            <p className="fix-priority-empty">No security findings to prioritize.</p>
+          )}
+        </section>
+      )}
     </div>
   );
 }
 
-function drawNode(node, ctx, globalScale) {
+function drawNode(node, ctx, globalScale, securityMode) {
   const radius = 5;
-  const threat = THREAT_COLORS[node.threatLevel];
+  const threat = securityMode ? THREAT_COLORS[node.threatLevel] || THREAT_COLORS.safe : null;
   const color = threat?.stroke || NODE_COLORS[node.type] || '#8b98a5';
 
   ctx.beginPath();
@@ -108,7 +188,7 @@ function drawNode(node, ctx, globalScale) {
   ctx.textBaseline = 'middle';
 
   let labelX = node.x + radius + 3;
-  if (node.threatCount > 0) {
+  if (securityMode && node.threatCount > 0) {
     const badgeText = String(node.threatCount);
     const badgeWidth = Math.max(fontSize, ctx.measureText(badgeText).width) + 6 / globalScale;
     const badgeHeight = fontSize + 4 / globalScale;
@@ -126,4 +206,8 @@ function drawNode(node, ctx, globalScale) {
 
   ctx.fillStyle = '#d7e0ea';
   ctx.fillText(node.label, labelX, node.y);
+}
+
+function threatRank(level) {
+  return { high: 3, medium: 2, low: 1, safe: 0 }[level] || 0;
 }

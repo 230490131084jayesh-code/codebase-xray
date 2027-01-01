@@ -15,6 +15,8 @@ export default function Sidebar({
   fileCount,
   repoUrl,
   onRepoUrlChange,
+  githubToken,
+  onGitHubTokenChange,
   onScanRepository,
   loading,
   error,
@@ -36,6 +38,20 @@ export default function Sidebar({
           placeholder="https://github.com/owner/repo"
           disabled={loading}
         />
+        <details className="repo-token-details">
+          <summary>Private repo? Add GitHub Token</summary>
+          <input
+            type="password"
+            value={githubToken}
+            onChange={(event) => onGitHubTokenChange(event.target.value)}
+            placeholder="ghp_… or github_pat_…"
+            autoComplete="off"
+            spellCheck="false"
+            aria-label="Temporary GitHub personal access token"
+            disabled={loading}
+          />
+          <span>Sent for this scan only; never saved by the app. Use read-only repository access.</span>
+        </details>
         <button type="submit" disabled={loading || !repoUrl.trim()}>
           {loading ? 'Scanning…' : 'Scan GitHub Repo'}
         </button>

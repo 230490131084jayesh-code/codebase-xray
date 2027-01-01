@@ -1,7 +1,7 @@
 import React, { useState, useRef, useEffect } from 'react';
 import { fetchSourceLine, sendChatMessage } from '../api.js';
 
-export default function ChatPanel({ sessionId, selectedFinding = null, onClose }) {
+export default function ChatPanel({ sessionId, selectedFinding = null, onClose, onPatchGenerated }) {
   const [messages, setMessages] = useState([
     { role: 'assistant', content: "I've scanned the codebase. Ask me about routes, models, security findings, or how the frontend and backend connect." },
   ]);
@@ -71,12 +71,21 @@ export default function ChatPanel({ sessionId, selectedFinding = null, onClose }
 
     try {
       const { reply } = await sendChatMessage(sessionId, prompt, []);
-      setPatchText(reply);
+      const patch = stripPatchFence(reply);
+      setPatchText(patch);
+      onPatchGenerated?.(selectedFinding, patch);
     } catch (err) {
       setPatchError(err.message);
     } finally {
       setPatchLoading(false);
     }
+  }
+
+  function stripPatchFence(text) {
+    return text
+      .trim()
+      .replace(/^```(?:diff|patch)?\s*\r?\n/i, '')
+      .replace(/\r?\n```$/, '');
   }
 
   async function handleCopyPatch() {

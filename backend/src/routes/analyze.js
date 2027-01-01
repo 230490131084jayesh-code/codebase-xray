@@ -25,10 +25,18 @@ const upload = multer({
 // - JSON { localPath } for a directory already beneath WORK_DIR
 router.post('/', upload.single('codebase'), async (req, res, next) => {
   let cleanupExtractDir = null;
+  let githubToken = req.get('X-GitHub-Token')?.trim() || null;
+  discardGitHubTokenHeader(req);
 
   try {
+    if (githubToken && githubToken.length > 512) {
+      githubToken = null;
+      return res.status(400).json({ error: 'GitHub token header is too long.' });
+    }
+
     const sessionId = uuidv4();
     let extractDir;
+    let source;
 
     if (req.file) {
       if (!req.file.originalname.toLowerCase().endsWith('.zip')) {
@@ -39,13 +47,33 @@ router.post('/', upload.single('codebase'), async (req, res, next) => {
 
       const zip = new AdmZip(req.file.buffer);
       zip.extractAllTo(extractDir, true);
+      source = {
+        type: 'zip',
+        repository: req.file.originalname.replace(/\.zip$/i, ''),
+        branch: null,
+        commitHash: null,
+        url: null,
+      };
     } else if (req.body?.repoUrl) {
-      const repoScan = await fetchGitHubRepo(req.body.repoUrl, {
-        workDir: WORK_DIR,
-        maxBytes: MAX_UPLOAD_MB * 1024 * 1024,
-      });
+      let repoScan;
+      try {
+        repoScan = await fetchGitHubRepo(req.body.repoUrl, {
+          workDir: WORK_DIR,
+          maxBytes: MAX_UPLOAD_MB * 1024 * 1024,
+          githubToken,
+        });
+      } finally {
+        githubToken = null;
+      }
       extractDir = repoScan.sourceDir;
       cleanupExtractDir = repoScan.tempDir;
+      source = {
+        type: 'github',
+        repository: `${repoScan.owner}/${repoScan.repo}`,
+        branch: repoScan.ref,
+        commitHash: repoScan.commitHash,
+        url: repoScan.repositoryUrl,
+      };
     } else if (req.body?.localPath) {
       const workDirAbs = path.resolve(WORK_DIR);
       const localAbs = path.resolve(req.body.localPath);
@@ -58,6 +86,13 @@ router.post('/', upload.single('codebase'), async (req, res, next) => {
         return res.status(400).json({ error: 'localPath must reference an existing directory.' });
       }
       extractDir = localAbs;
+      source = {
+        type: 'local',
+        repository: path.basename(localAbs),
+        branch: null,
+        commitHash: null,
+        url: null,
+      };
     } else {
       return res.status(400).json({
         error: 'Provide a codebase .zip, a public GitHub repoUrl, or a localPath inside WORK_DIR.',
@@ -65,6 +100,7 @@ router.post('/', upload.single('codebase'), async (req, res, next) => {
     }
 
     const analysis = await runFullAnalysis(extractDir);
+    analysis.source = source;
     const files = await walkCodebase(extractDir);
 
     // Cache source text so GitHub repositories can be removed immediately
@@ -79,6 +115,7 @@ router.post('/', upload.single('codebase'), async (req, res, next) => {
   } catch (err) {
     next(err);
   } finally {
+    githubToken = null;
     if (cleanupExtractDir) {
       await cleanupGitHubRepo({ tempDir: cleanupExtractDir }).catch((cleanupError) => {
         console.error('[analyze] Failed to clean GitHub repository temp folder:', cleanupError);
@@ -86,6 +123,20 @@ router.post('/', upload.single('codebase'), async (req, res, next) => {
     }
   }
 });
+
+function discardGitHubTokenHeader(req) {
+  delete req.headers['x-github-token'];
+  if (req.headersDistinct?.['x-github-token']) {
+    delete req.headersDistinct['x-github-token'];
+  }
+  if (Array.isArray(req.rawHeaders)) {
+    for (let index = req.rawHeaders.length - 2; index >= 0; index -= 2) {
+      if (req.rawHeaders[index].toLowerCase() === 'x-github-token') {
+        req.rawHeaders.splice(index, 2);
+      }
+    }
+  }
+}
 
 router.get('/:sessionId/source', (req, res) => {
   const session = getSession(req.params.sessionId);

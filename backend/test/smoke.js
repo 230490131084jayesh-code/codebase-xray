@@ -1,5 +1,7 @@
 import fs from 'fs/promises';
+import os from 'os';
 import path from 'path';
+import AdmZip from 'adm-zip';
 import { detectLanguages } from '../src/analyzer/detectors/languageDetector.js';
 import { ExpressAnalyzer } from '../src/analyzer/frameworks/express/ExpressAnalyzer.js';
 import { buildDependencyGraph } from '../src/analyzer/dependencyGraph.js';
@@ -10,6 +12,7 @@ import { scanFrontendApiCalls } from '../src/analyzer/frontend/smartApiScanner.j
 import { ApiMappingEngine } from '../src/analyzer/engine/ApiMappingEngine.js';
 import { GraphBuilder } from '../src/analyzer/engine/GraphBuilder.js';
 import { ReportGenerator } from '../src/analyzer/report/ReportGenerator.js';
+import { fetchGitHubRepo, cleanupGitHubRepo } from '../src/analyzer/utils/githubFetcher.js';
 
 const ROOT = process.argv[2] || path.resolve(import.meta.dirname, 'fixtures');
 const CODE_EXT = ['js', 'jsx', 'ts', 'tsx'];
@@ -99,16 +102,90 @@ async function main() {
   assert(security.findings.every(f => !!f.file), 'every security finding is linked to a file');
   const vulnerableFileNode = graph.nodes.find(n => n.id === 'backend/routes/users.js');
   assert(vulnerableFileNode?.threatLevel === 'high' && vulnerableFileNode.threatCount > 0, 'file graph nodes carry highest threat level and finding count');
+  assert(vulnerableFileNode.findings.length === vulnerableFileNode.threatCount, 'file graph nodes carry their specific security findings');
   const vulnerableRouteNode = graph.nodes.find(n => n.type === 'route' && n.label === 'GET /api/users');
   assert(vulnerableRouteNode?.threatLevel === 'high' && vulnerableRouteNode.threatCount > 0, 'route graph nodes carry source-file threat level and count');
+  assert(vulnerableRouteNode.findings.length === vulnerableRouteNode.threatCount, 'route graph nodes carry source-file findings');
   assert(graph.nodes.every(n => ['high', 'medium', 'low', 'safe'].includes(n.threatLevel)), 'all graph nodes have a valid threat level');
+  assert(graph.nodes.every(n => Array.isArray(n.findings)), 'all graph nodes carry a findings array');
   assert(frontendCalls.length === 3, `expected 3 frontend calls, got ${frontendCalls.length}`);
   assert(apiMapping.matched.length === 2, `expected 2 matched calls, got ${apiMapping.matched.length}`);
   assert(apiMapping.unmatchedFrontendCalls.some(c => c.path === '/api/orders'), '/api/orders correctly flagged as unmatched');
   assert(graph.nodes.length > 0 && graph.edges.length > 0, 'unified graph has nodes and edges');
   assert(typeof report.healthScore === 'number' && report.healthScore < 100, 'health score penalized for real issues');
 
+  await verifyGitHubTokenForwarding();
   console.log('\nALL ASSERTIONS PASSED\n');
+}
+
+async function verifyGitHubTokenForwarding() {
+  const originalFetch = globalThis.fetch;
+  const originalToken = process.env.GITHUB_TOKEN;
+  const workDir = await fs.mkdtemp(path.join(os.tmpdir(), 'xray-token-test-'));
+  const zip = new AdmZip();
+  zip.addFile('private-repo/src/index.js', Buffer.from('export const ok = true;'));
+  const archive = zip.toBuffer();
+  const requests = [];
+
+  globalThis.fetch = async (input, options = {}) => {
+    const url = new URL(input);
+    requests.push({ url: url.href, headers: { ...options.headers } });
+
+    if (url.pathname === '/repos/owner/private') {
+      return mockResponse({ default_branch: 'main' });
+    }
+    if (url.pathname.endsWith('/zipball/main')) {
+      return mockResponse(null, 302, { location: 'https://codeload.github.com/owner/private/legacy.zip/main' });
+    }
+    if (url.pathname.endsWith('/commits/main')) {
+      return mockResponse({ sha: 'test-commit' });
+    }
+    if (url.hostname === 'codeload.github.com') {
+      return mockResponse(archive, 200, { 'content-length': String(archive.length) });
+    }
+    throw new Error(`Unexpected mocked GitHub URL: ${url.href}`);
+  };
+
+  process.env.GITHUB_TOKEN = 'server-default-token';
+  let downloadedRepo;
+  try {
+    downloadedRepo = await fetchGitHubRepo('https://github.com/owner/private', {
+      workDir,
+      githubToken: 'temporary-user-token',
+    });
+    assert(
+      requests.length === 4 && requests.every((request) => request.headers.Authorization === 'Bearer temporary-user-token'),
+      'user token takes precedence and authenticates metadata, commit, and archive requests'
+    );
+    assert(!Object.prototype.hasOwnProperty.call(downloadedRepo, 'githubToken'), 'GitHub token is not returned in repository metadata');
+    await cleanupGitHubRepo(downloadedRepo);
+    downloadedRepo = null;
+  } finally {
+    if (downloadedRepo) await cleanupGitHubRepo(downloadedRepo);
+    globalThis.fetch = originalFetch;
+    if (originalToken === undefined) delete process.env.GITHUB_TOKEN;
+    else process.env.GITHUB_TOKEN = originalToken;
+    await fs.rm(workDir, { recursive: true, force: true });
+  }
+}
+
+function mockResponse(body, status = 200, responseHeaders = {}) {
+  const bytes = Buffer.isBuffer(body) ? body : null;
+  return {
+    ok: status >= 200 && status < 300,
+    status,
+    headers: {
+      get(name) {
+        return responseHeaders[name.toLowerCase()] || null;
+      },
+    },
+    async json() {
+      return body;
+    },
+    async arrayBuffer() {
+      return bytes;
+    },
+  };
 }
 
 main().catch((err) => {

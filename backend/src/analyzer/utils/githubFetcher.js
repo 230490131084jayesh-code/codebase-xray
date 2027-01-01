@@ -30,52 +30,82 @@ export function parseGitHubRepoUrl(repoUrl) {
   return { owner, repo, ref };
 }
 
-export async function fetchGitHubRepo(repoUrl, { workDir, maxBytes = 50 * 1024 * 1024 } = {}) {
+export async function fetchGitHubRepo(repoUrl, {
+  workDir,
+  maxBytes = 50 * 1024 * 1024,
+  githubToken: requestToken,
+} = {}) {
   const { owner, repo, ref } = parseGitHubRepoUrl(repoUrl);
+  let token = requestToken || process.env.GITHUB_TOKEN || null;
+  const headers = {
+    Accept: 'application/vnd.github+json',
+    'User-Agent': 'Codebase-X-Ray',
+  };
+  if (token) headers.Authorization = `Bearer ${token}`;
 
-  const metadataResponse = await fetch(`https://api.github.com/repos/${owner}/${repo}`, {
-    headers: {
-      Accept: 'application/vnd.github+json',
-      'User-Agent': 'Codebase-X-Ray',
-    },
-  });
-  if (!metadataResponse.ok) {
-    if (metadataResponse.status === 404) {
-      throw Object.assign(new Error('GitHub repository not found or is not public.'), { status: 404 });
+  let selectedRef;
+  let commit;
+  let archiveBuffer;
+  try {
+    const metadataResponse = await fetch(`https://api.github.com/repos/${owner}/${repo}`, { headers });
+    if (!metadataResponse.ok) {
+      if (metadataResponse.status === 404) {
+        throw Object.assign(new Error('GitHub repository not found or is not accessible with this token.'), { status: 404 });
+      }
+      throw Object.assign(new Error(`GitHub metadata request failed (${metadataResponse.status}).`), {
+        status: metadataResponse.status === 403 ? 502 : metadataResponse.status,
+      });
     }
-    throw Object.assign(new Error(`GitHub metadata request failed (${metadataResponse.status}).`), {
-      status: metadataResponse.status === 403 ? 502 : metadataResponse.status,
-    });
-  }
 
-  const metadata = await metadataResponse.json();
-  const selectedRef = ref || metadata.default_branch;
-  if (!selectedRef) {
-    throw new Error('Could not determine the repository default branch.');
-  }
+    const metadata = await metadataResponse.json();
+    selectedRef = ref || metadata.default_branch;
+    if (!selectedRef) {
+      throw new Error('Could not determine the repository default branch.');
+    }
 
-  const archiveUrl = `https://api.github.com/repos/${owner}/${repo}/zipball/${encodeURIComponent(selectedRef)}`;
-  const archiveResponse = await fetch(archiveUrl, {
-    headers: {
-      Accept: 'application/vnd.github+json',
-      'User-Agent': 'Codebase-X-Ray',
-    },
-    redirect: 'follow',
-  });
-  if (!archiveResponse.ok) {
-    throw Object.assign(new Error(`Could not download repository (${archiveResponse.status}).`), {
-      status: archiveResponse.status === 404 ? 404 : 502,
-    });
-  }
+    const archiveUrl = `https://api.github.com/repos/${owner}/${repo}/zipball/${encodeURIComponent(selectedRef)}`;
+    const [archiveResponse, commitResponse] = await Promise.all([
+      fetch(archiveUrl, { headers, redirect: 'manual' }),
+      fetch(`https://api.github.com/repos/${owner}/${repo}/commits/${encodeURIComponent(selectedRef)}`, { headers }),
+    ]);
 
-  const contentLength = Number(archiveResponse.headers.get('content-length') || 0);
-  if (contentLength > maxBytes) {
-    throw Object.assign(new Error('GitHub repository archive exceeds the upload size limit.'), { status: 413 });
-  }
+    let downloadableArchive = archiveResponse;
+    if (archiveResponse.status >= 300 && archiveResponse.status < 400) {
+      const location = archiveResponse.headers.get('location');
+      if (!location) {
+        throw Object.assign(new Error('GitHub archive response did not include a download location.'), { status: 502 });
+      }
+      const downloadUrl = new URL(location, archiveUrl);
+      if (downloadUrl.hostname !== 'codeload.github.com') {
+        throw Object.assign(new Error('GitHub returned an unexpected repository archive host.'), { status: 502 });
+      }
+      downloadableArchive = await fetch(downloadUrl, { headers, redirect: 'follow' });
+    }
 
-  const archiveBuffer = Buffer.from(await archiveResponse.arrayBuffer());
-  if (archiveBuffer.length > maxBytes) {
-    throw Object.assign(new Error('GitHub repository archive exceeds the upload size limit.'), { status: 413 });
+    if (!downloadableArchive.ok) {
+      throw Object.assign(new Error(`Could not download repository (${downloadableArchive.status}).`), {
+        status: downloadableArchive.status === 404 ? 404 : 502,
+      });
+    }
+    if (!commitResponse.ok) {
+      throw Object.assign(new Error(`Could not resolve repository commit (${commitResponse.status}).`), {
+        status: commitResponse.status === 404 ? 404 : 502,
+      });
+    }
+
+    const contentLength = Number(downloadableArchive.headers.get('content-length') || 0);
+    if (contentLength > maxBytes) {
+      throw Object.assign(new Error('GitHub repository archive exceeds the upload size limit.'), { status: 413 });
+    }
+    archiveBuffer = Buffer.from(await downloadableArchive.arrayBuffer());
+    if (archiveBuffer.length > maxBytes) {
+      throw Object.assign(new Error('GitHub repository archive exceeds the upload size limit.'), { status: 413 });
+    }
+    commit = await commitResponse.json();
+  } finally {
+    token = null;
+    requestToken = null;
+    delete headers.Authorization;
   }
 
   if (workDir) {
@@ -85,24 +115,31 @@ export async function fetchGitHubRepo(repoUrl, { workDir, maxBytes = 50 * 1024 *
     ? await fs.mkdtemp(path.join(path.resolve(workDir), 'github-'))
     : await fs.mkdtemp(path.join(os.tmpdir(), 'codebase-xray-'));
 
-  const zip = new AdmZip(archiveBuffer);
-  zip.extractAllTo(tempBase, true);
+  try {
+    const zip = new AdmZip(archiveBuffer);
+    zip.extractAllTo(tempBase, true);
 
-  const entries = await fs.readdir(tempBase, { withFileTypes: true });
-  const sourceDir = entries.length === 1 && entries[0].isDirectory()
-    ? path.join(tempBase, entries[0].name)
-    : tempBase;
+    const entries = await fs.readdir(tempBase, { withFileTypes: true });
+    const sourceDir = entries.length === 1 && entries[0].isDirectory()
+      ? path.join(tempBase, entries[0].name)
+      : tempBase;
 
-  return {
-    sourceDir,
-    tempDir: tempBase,
-    owner,
-    repo,
-    ref: selectedRef,
-  };
+    return {
+      sourceDir,
+      tempDir: tempBase,
+      owner,
+      repo,
+      ref: selectedRef,
+      commitHash: commit.sha,
+      repositoryUrl: `https://github.com/${owner}/${repo}`,
+    };
+  } catch (error) {
+    await fs.rm(tempBase, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    throw error;
+  }
 }
 
 export async function cleanupGitHubRepo(repo) {
   if (!repo?.tempDir) return;
-  await fs.rm(repo.tempDir, { recursive: true, force: true });
+  await fs.rm(repo.tempDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 }
