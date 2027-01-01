@@ -17,7 +17,7 @@ export async function searchCode(query, files, opts = {}) {
 
   const scored = [];
   for (const file of files) {
-    const content = await readFileSafe(file.absPath);
+    const content = file.content || await readFileSafe(file.absPath);
     if (!content) continue;
     const lower = content.toLowerCase();
     let score = 0;

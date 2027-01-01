@@ -16,9 +16,32 @@ export async function uploadCodebase(file, onProgress) {
   return res.json();
 }
 
+export async function analyzeRepository(repoUrl) {
+  const res = await fetch(`${BASE}/analyze`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ repoUrl }),
+  });
+  if (!res.ok) {
+    const err = await safeJson(res);
+    throw new Error(err?.error || `Repository analysis failed (${res.status})`);
+  }
+  return res.json();
+}
+
 export async function fetchSession(sessionId) {
   const res = await fetch(`${BASE}/analyze/${sessionId}`);
   if (!res.ok) throw new Error('Failed to load session');
+  return res.json();
+}
+
+export async function fetchSourceLine(sessionId, file, line) {
+  const params = new URLSearchParams({ file, line: String(line) });
+  const res = await fetch(`${BASE}/analyze/${sessionId}/source?${params}`);
+  if (!res.ok) {
+    const err = await safeJson(res);
+    throw new Error(err?.error || `Could not load source line (${res.status})`);
+  }
   return res.json();
 }
 

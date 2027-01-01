@@ -17,7 +17,7 @@ const DEFAULT_IGNORE = [
 
 const CODE_EXTENSIONS = [
   'js', 'jsx', 'ts', 'tsx', 'mjs', 'cjs',
-  'py', 'rb', 'java', 'go', 'php', 'cs',
+  'py', 'rb', 'java', 'go', 'php', 'cs', 'json',
 ];
 
 /**
@@ -27,12 +27,13 @@ const CODE_EXTENSIONS = [
 export async function walkCodebase(rootDir, opts = {}) {
   const extensions = opts.extensions || CODE_EXTENSIONS;
   const pattern = `**/*.{${extensions.join(',')}}`;
+  const envPattern = '**/.env*';
 
-  const entries = await fg(pattern, {
+  const entries = await fg([pattern, envPattern], {
     cwd: rootDir,
     ignore: opts.ignore || DEFAULT_IGNORE,
     onlyFiles: true,
-    dot: false,
+    dot: true,
     absolute: false,
   });
 

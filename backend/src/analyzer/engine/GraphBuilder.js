@@ -6,15 +6,32 @@
  *
  * Output shape is designed to be easy to render in a force-directed
  * graph on the frontend (GraphView.jsx):
- * { nodes: [{ id, label, type }], edges: [{ source, target, type }] }
+ * { nodes: [{ id, label, type, threatLevel, threatCount }], edges: [{ source, target, type }] }
  */
 export class GraphBuilder {
-  static build({ files, dependencyGraph, backendResult, frontendCalls, apiMapping }) {
+  static build({ files, dependencyGraph, backendResult, frontendCalls, apiMapping, security = { findings: [] } }) {
     const nodes = new Map();
     const edges = [];
+    const threatByFile = new Map();
 
-    const addNode = (id, label, type) => {
-      if (!nodes.has(id)) nodes.set(id, { id, label, type });
+    for (const finding of security.findings || []) {
+      const file = normalizePath(finding.file);
+      if (!file) continue;
+      const current = threatByFile.get(file) || { threatLevel: 'safe', threatCount: 0 };
+      current.threatCount += 1;
+      if (threatRank(finding.severity) > threatRank(current.threatLevel)) {
+        current.threatLevel = finding.severity;
+      }
+      threatByFile.set(file, current);
+    }
+
+    const addNode = (id, label, type, filePath = null) => {
+      if (!nodes.has(id)) {
+        const sourceFile = normalizePath(filePath || (type === 'file' ? id : null));
+        const threat = threatByFile.get(sourceFile) ||
+          { threatLevel: 'safe', threatCount: 0 };
+        nodes.set(id, { id, label, type, ...(sourceFile ? { sourceFile } : {}), ...threat });
+      }
     };
 
     // File nodes
@@ -30,7 +47,7 @@ export class GraphBuilder {
     // Route nodes + edges to their file
     for (const route of backendResult.routes) {
       const routeId = `route:${route.method}:${route.path}`;
-      addNode(routeId, `${route.method} ${route.path}`, 'route');
+      addNode(routeId, `${route.method} ${route.path}`, 'route', route.file);
       addNode(route.file, route.file.split('/').pop(), 'file');
       edges.push({ source: routeId, target: route.file, type: 'defined-in' });
     }
@@ -62,4 +79,12 @@ export class GraphBuilder {
       edges,
     };
   }
+}
+
+function normalizePath(filePath) {
+  return typeof filePath === 'string' ? filePath.replace(/\\/g, '/') : '';
+}
+
+function threatRank(level) {
+  return { high: 3, medium: 2, low: 1, safe: 0 }[level] || 0;
 }

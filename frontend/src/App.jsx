@@ -4,7 +4,7 @@ import HealthPanel from './components/HealthPanel.jsx';
 import GraphView from './components/GraphView.jsx';
 import ChatPanel from './components/ChatPanel.jsx';
 import DocsPanel from './components/DocsPanel.jsx';
-import { uploadCodebase } from './api.js';
+import { uploadCodebase, analyzeRepository } from './api.js';
 
 export default function App() {
   const [analysis, setAnalysis] = useState(null);
@@ -13,6 +13,8 @@ export default function App() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(null);
   const [dragging, setDragging] = useState(false);
+  const [repoUrl, setRepoUrl] = useState('');
+  const [selectedFinding, setSelectedFinding] = useState(null);
 
   const handleFile = useCallback(async (file) => {
     if (!file) return;
@@ -27,12 +29,32 @@ export default function App() {
       setSessionId(result.sessionId);
       setAnalysis(result);
       setActiveView('health');
+      setSelectedFinding(null);
     } catch (err) {
       setError(err.message);
     } finally {
       setLoading(false);
     }
   }, []);
+
+  const handleRepository = useCallback(async () => {
+    const url = repoUrl.trim();
+    if (!url) return;
+
+    setLoading(true);
+    setError(null);
+    try {
+      const result = await analyzeRepository(url);
+      setSessionId(result.sessionId);
+      setAnalysis(result);
+      setActiveView('health');
+      setSelectedFinding(null);
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setLoading(false);
+    }
+  }, [repoUrl]);
 
   return (
     <div className="app-shell">
@@ -42,6 +64,11 @@ export default function App() {
         hasAnalysis={!!analysis}
         framework={analysis?.report.overview.framework}
         fileCount={analysis?.fileCount}
+        repoUrl={repoUrl}
+        onRepoUrlChange={setRepoUrl}
+        onScanRepository={handleRepository}
+        loading={loading}
+        error={error}
       />
 
       <div className="main-column">
@@ -83,29 +110,43 @@ export default function App() {
                     : 'Upload a .zip of your project. Works with Express, FastAPI, Django, Rails, and Spring backends.'}
                 </p>
                 {!loading && (
-                  <label className="file-input-label">
-                    Choose .zip file
-                    <input
-                      type="file"
-                      accept=".zip"
-                      onChange={(e) => handleFile(e.target.files?.[0])}
-                      style={{ display: 'none' }}
-                    />
-                  </label>
+                  <>
+                    <label className="file-input-label">
+                      Choose .zip file
+                      <input
+                        type="file"
+                        accept=".zip"
+                        onChange={(e) => handleFile(e.target.files?.[0])}
+                        style={{ display: 'none' }}
+                      />
+                    </label>
+                  </>
                 )}
-                {error && <div className="upload-error" style={{ marginTop: 14 }}>{error}</div>}
               </div>
             </div>
           ) : (
             <>
               {activeView === 'health' && <HealthPanel analysis={analysis} />}
-              {activeView === 'graph' && <GraphView graph={analysis.graph} />}
+              {activeView === 'graph' && (
+                <GraphView
+                  graph={analysis.graph}
+                  findings={analysis.security.findings}
+                  onThreatSelect={setSelectedFinding}
+                />
+              )}
               {activeView === 'docs' && <DocsPanel sessionId={sessionId} />}
               {activeView === 'chat' && <ChatPanel sessionId={sessionId} />}
             </>
           )}
         </div>
       </div>
+      {selectedFinding && (
+        <ChatPanel
+          sessionId={sessionId}
+          selectedFinding={selectedFinding}
+          onClose={() => setSelectedFinding(null)}
+        />
+      )}
     </div>
   );
 }

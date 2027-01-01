@@ -7,10 +7,40 @@ const NAV_ITEMS = [
   { id: 'chat', label: 'Ask the codebase', icon: '◇' },
 ];
 
-export default function Sidebar({ activeView, onSelectView, hasAnalysis, framework, fileCount }) {
+export default function Sidebar({
+  activeView,
+  onSelectView,
+  hasAnalysis,
+  framework,
+  fileCount,
+  repoUrl,
+  onRepoUrlChange,
+  onScanRepository,
+  loading,
+  error,
+}) {
   return (
     <nav className="sidebar" aria-label="Primary">
       <div className="sidebar-header">Codebase X-Ray</div>
+
+      <form className="sidebar-repo-form" onSubmit={(event) => {
+        event.preventDefault();
+        onScanRepository();
+      }}>
+        <label htmlFor="sidebar-repo-url">Scan a public GitHub repo</label>
+        <input
+          id="sidebar-repo-url"
+          type="url"
+          value={repoUrl}
+          onChange={(event) => onRepoUrlChange(event.target.value)}
+          placeholder="https://github.com/owner/repo"
+          disabled={loading}
+        />
+        <button type="submit" disabled={loading || !repoUrl.trim()}>
+          {loading ? 'Scanning…' : 'Scan GitHub Repo'}
+        </button>
+        {error && <div className="upload-error sidebar-repo-error" role="alert">{error}</div>}
+      </form>
 
       {NAV_ITEMS.map((item) => (
         <button

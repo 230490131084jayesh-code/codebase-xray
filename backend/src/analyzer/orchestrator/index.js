@@ -43,7 +43,7 @@ export async function runFullAnalysis(rootDir) {
 
   const apiMapping = ApiMappingEngine.map(backendResult.routes, frontendCalls);
 
-  const graph = GraphBuilder.build({ files, dependencyGraph, backendResult, frontendCalls, apiMapping });
+  const graph = GraphBuilder.build({ files, dependencyGraph, backendResult, frontendCalls, apiMapping, security });
 
   const report = ReportGenerator.generate({
     languageInfo, frameworkInfo, backendResult, deadCode, security, performance, apiMapping,

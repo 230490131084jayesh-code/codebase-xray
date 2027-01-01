@@ -55,7 +55,7 @@ async function main() {
   const performance = await new PerformanceAnalyzer(ROOT, files).analyze();
   const frontendCalls = await scanFrontendApiCalls(ROOT, files);
   const apiMapping = ApiMappingEngine.map(backendResult.routes, frontendCalls);
-  const graph = GraphBuilder.build({ files, dependencyGraph, backendResult, frontendCalls, apiMapping });
+  const graph = GraphBuilder.build({ files, dependencyGraph, backendResult, frontendCalls, apiMapping, security });
   const report = ReportGenerator.generate({
     languageInfo,
     frameworkInfo: { primary: { framework: 'express', confidence: 0.95 }, all: [] },
@@ -95,6 +95,13 @@ async function main() {
   assert(deadCode.orphanFiles.includes('backend/legacyHelper.js'), 'legacyHelper.js correctly flagged as orphan/dead code');
   assert(security.findings.some(f => f.rule === 'hardcoded-secret'), 'hardcoded API key flagged');
   assert(security.findings.some(f => f.rule === 'sql-string-concat'), 'SQL string concatenation flagged');
+  assert(security.findings.every(f => ['high', 'medium', 'low'].includes(f.severity)), 'every security finding has a severity');
+  assert(security.findings.every(f => !!f.file), 'every security finding is linked to a file');
+  const vulnerableFileNode = graph.nodes.find(n => n.id === 'backend/routes/users.js');
+  assert(vulnerableFileNode?.threatLevel === 'high' && vulnerableFileNode.threatCount > 0, 'file graph nodes carry highest threat level and finding count');
+  const vulnerableRouteNode = graph.nodes.find(n => n.type === 'route' && n.label === 'GET /api/users');
+  assert(vulnerableRouteNode?.threatLevel === 'high' && vulnerableRouteNode.threatCount > 0, 'route graph nodes carry source-file threat level and count');
+  assert(graph.nodes.every(n => ['high', 'medium', 'low', 'safe'].includes(n.threatLevel)), 'all graph nodes have a valid threat level');
   assert(frontendCalls.length === 3, `expected 3 frontend calls, got ${frontendCalls.length}`);
   assert(apiMapping.matched.length === 2, `expected 2 matched calls, got ${apiMapping.matched.length}`);
   assert(apiMapping.unmatchedFrontendCalls.some(c => c.path === '/api/orders'), '/api/orders correctly flagged as unmatched');

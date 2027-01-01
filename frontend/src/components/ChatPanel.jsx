@@ -1,18 +1,93 @@
 import React, { useState, useRef, useEffect } from 'react';
-import { sendChatMessage } from '../api.js';
+import { fetchSourceLine, sendChatMessage } from '../api.js';
 
-export default function ChatPanel({ sessionId }) {
+export default function ChatPanel({ sessionId, selectedFinding = null, onClose }) {
   const [messages, setMessages] = useState([
     { role: 'assistant', content: "I've scanned the codebase. Ask me about routes, models, security findings, or how the frontend and backend connect." },
   ]);
   const [input, setInput] = useState('');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(null);
+  const [sourceLine, setSourceLine] = useState('');
+  const [sourceLoading, setSourceLoading] = useState(false);
+  const [sourceError, setSourceError] = useState(null);
+  const [patchText, setPatchText] = useState('');
+  const [patchLoading, setPatchLoading] = useState(false);
+  const [patchError, setPatchError] = useState(null);
+  const [copied, setCopied] = useState(false);
   const scrollRef = useRef(null);
 
   useEffect(() => {
     scrollRef.current?.scrollTo({ top: scrollRef.current.scrollHeight, behavior: 'smooth' });
   }, [messages]);
+
+  useEffect(() => {
+    if (!selectedFinding) return;
+
+    let active = true;
+    setSourceLine('');
+    setSourceError(null);
+    setPatchText('');
+    setPatchError(null);
+    setCopied(false);
+    setSourceLoading(true);
+
+    fetchSourceLine(sessionId, selectedFinding.file, selectedFinding.line)
+      .then((result) => {
+        if (active) setSourceLine(result.source);
+      })
+      .catch((err) => {
+        if (active) setSourceError(err.message);
+      })
+      .finally(() => {
+        if (active) setSourceLoading(false);
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [sessionId, selectedFinding?.file, selectedFinding?.line, selectedFinding?.rule]);
+
+  async function handleGeneratePatch() {
+    if (!selectedFinding || patchLoading) return;
+    setPatchLoading(true);
+    setPatchError(null);
+    setPatchText('');
+    setCopied(false);
+
+    const vulnerableLine = sourceLine || selectedFinding.snippet || '';
+    const prompt = [
+      'Generate a minimal, safe, copy-pasteable unified diff to fix this security finding.',
+      'Use the exact file path and inspect its source context. Return only the unified diff, without markdown fences or explanation.',
+      `Finding: ${selectedFinding.rule} (${selectedFinding.severity})`,
+      `File: ${selectedFinding.file}`,
+      `Line: ${selectedFinding.line}`,
+      `Analyzer note: ${selectedFinding.message}`,
+      'Exact source line:',
+      '```',
+      vulnerableLine,
+      '```',
+    ].join('\n');
+
+    try {
+      const { reply } = await sendChatMessage(sessionId, prompt, []);
+      setPatchText(reply);
+    } catch (err) {
+      setPatchError(err.message);
+    } finally {
+      setPatchLoading(false);
+    }
+  }
+
+  async function handleCopyPatch() {
+    try {
+      await navigator.clipboard.writeText(patchText);
+      setCopied(true);
+      setPatchError(null);
+    } catch (err) {
+      setPatchError(`Could not copy patch: ${err.message}`);
+    }
+  }
 
   async function handleSend() {
     const text = input.trim();
@@ -44,6 +119,45 @@ export default function ChatPanel({ sessionId }) {
       e.preventDefault();
       handleSend();
     }
+  }
+
+  if (selectedFinding) {
+    return (
+      <aside className="threat-drawer" aria-labelledby="threat-drawer-title">
+        <div className="threat-drawer-header">
+          <div>
+            <div className={`threat-severity ${selectedFinding.severity}`}>
+              {selectedFinding.severityLabel || selectedFinding.severity}
+            </div>
+            <h2 id="threat-drawer-title">Security finding</h2>
+          </div>
+          <button className="threat-drawer-close" onClick={onClose} aria-label="Close finding inspector">×</button>
+        </div>
+        <p className="threat-finding-message">{selectedFinding.message}</p>
+        <div className="threat-source-location">{selectedFinding.file}:{selectedFinding.line}</div>
+        <h3>Vulnerable source line</h3>
+        {sourceLoading && <div className="threat-status">Loading exact source line…</div>}
+        {sourceError && <div className="upload-error" role="alert">{sourceError}</div>}
+        <pre className="threat-code"><code>{sourceLine || selectedFinding.snippet || 'Source line unavailable.'}</code></pre>
+        <button
+          className="threat-fix-button"
+          onClick={handleGeneratePatch}
+          disabled={patchLoading || sourceLoading}
+        >
+          {patchLoading ? 'Generating patch…' : 'Generate AI patch'}
+        </button>
+        {patchError && <div className="upload-error" role="alert">{patchError}</div>}
+        {patchText && (
+          <div className="threat-patch-section">
+            <div className="threat-patch-heading">
+              <h3>Suggested patch</h3>
+              <button onClick={handleCopyPatch}>{copied ? 'Copied' : 'Copy patch'}</button>
+            </div>
+            <pre className="threat-code threat-patch"><code>{patchText}</code></pre>
+          </div>
+        )}
+      </aside>
+    );
   }
 
   return (
