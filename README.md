@@ -69,6 +69,28 @@ to its routes, that a hardcoded secret and a SQL-concatenation vulnerability
 are flagged, and that an orphaned file is correctly identified as dead code.
 Good first thing to run after making analyzer changes.
 
+## Deploying frontend and backend to Vercel
+
+Create two Vercel projects from this repository:
+
+1. **Backend:** Set the Root Directory to `backend`. Vercel detects the
+   Express app. Add an Upstash Redis integration and make sure the backend
+   has `UPSTASH_REDIS_REST_URL` and `UPSTASH_REDIS_REST_TOKEN` (the legacy
+   `KV_REST_API_URL` and `KV_REST_API_TOKEN` names are also accepted). Add
+   `ANTHROPIC_API_KEY` if you want AI chat and docs. The backend uses `/tmp`
+   for temporary scan files on Vercel. Check
+   `https://<backend-deployment>/api/health` after deployment.
+2. **Frontend:** Set the Root Directory to `frontend`, select Vite, and use
+   `npm run build` with `dist` as the output directory. Set
+   `VITE_API_BASE_URL` to the backend deployment origin, without a trailing
+   slash or `/api`, then redeploy the frontend.
+
+Scan sessions are compressed and stored in Upstash for 24 hours; one
+compressed session is limited to 8 MB. Vercel Functions can still have cold
+starts and request/runtime limits. GitHub URL scanning avoids sending a ZIP
+through the frontend function request, while direct ZIP uploads may be
+limited by Vercel's request-size limits.
+
 ## What's implemented
 
 - **Detectors**: language breakdown by file extension/size; framework
@@ -104,8 +126,8 @@ Good first thing to run after making analyzer changes.
   won't be detected.
 - The dead-code and unused-export checks are heuristics, not a real
   reachability analysis — treat flagged items as "worth a look," not gospel.
-- Session storage is in-process memory (`sessionStore.js`); restarting the
-  backend clears all analyzed sessions.
+- Local development uses in-process session storage. Vercel deployments use
+  Upstash Redis so analysis sessions are available across function calls.
 - Router mount-prefix resolution (e.g. `app.use('/api/users', router)`)
   is implemented for Express and covered by the smoke test; the other four
   framework analyzers (FastAPI, Django, Rails, Spring) extract routes at

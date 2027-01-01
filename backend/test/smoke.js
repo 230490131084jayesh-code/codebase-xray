@@ -12,6 +12,7 @@ import { scanFrontendApiCalls } from '../src/analyzer/frontend/smartApiScanner.j
 import { ApiMappingEngine } from '../src/analyzer/engine/ApiMappingEngine.js';
 import { GraphBuilder } from '../src/analyzer/engine/GraphBuilder.js';
 import { ReportGenerator } from '../src/analyzer/report/ReportGenerator.js';
+import { createSession, deleteSession, getSession } from '../src/analyzer/sessionStore.js';
 import { fetchGitHubRepo, cleanupGitHubRepo } from '../src/analyzer/utils/githubFetcher.js';
 
 const ROOT = process.argv[2] || path.resolve(import.meta.dirname, 'fixtures');
@@ -114,8 +115,61 @@ async function main() {
   assert(graph.nodes.length > 0 && graph.edges.length > 0, 'unified graph has nodes and edges');
   assert(typeof report.healthScore === 'number' && report.healthScore < 100, 'health score penalized for real issues');
 
+  await verifyPersistentSessionStore();
   await verifyGitHubTokenForwarding();
   console.log('\nALL ASSERTIONS PASSED\n');
+}
+
+async function verifyPersistentSessionStore() {
+  const originalFetch = globalThis.fetch;
+  const originalUrl = process.env.UPSTASH_REDIS_REST_URL;
+  const originalToken = process.env.UPSTASH_REDIS_REST_TOKEN;
+  const values = new Map();
+  const authorizationHeaders = [];
+
+  process.env.UPSTASH_REDIS_REST_URL = 'https://redis.example.test';
+  process.env.UPSTASH_REDIS_REST_TOKEN = 'mock-redis-token';
+  globalThis.fetch = async (input, options = {}) => {
+    const url = new URL(input);
+    const key = decodeURIComponent(url.pathname.split('/').pop());
+    authorizationHeaders.push(options.headers?.Authorization);
+    if (url.pathname.startsWith('/set/')) {
+      values.set(key, options.body);
+      return mockResponse({ result: 'OK' });
+    }
+    if (url.pathname.startsWith('/get/')) {
+      return mockResponse({ result: values.get(key) || null });
+    }
+    if (url.pathname.startsWith('/del/')) {
+      values.delete(key);
+      return mockResponse({ result: 1 });
+    }
+    throw new Error('Unexpected mocked Redis command.');
+  };
+
+  try {
+    await createSession('round-trip', {
+      analysis: { report: { healthScore: 92 } },
+      files: [{ relPath: 'src/index.js', content: 'export const ok = true;' }],
+    });
+    const session = await getSession('round-trip');
+    assert(
+      session?.files[0].content === 'export const ok = true;',
+      'Upstash session data is compressed, persisted, and restored'
+    );
+    assert(
+      authorizationHeaders.length === 2 && authorizationHeaders.every((value) => value === 'Bearer mock-redis-token'),
+      'Upstash session requests use the configured REST token'
+    );
+    await deleteSession('round-trip');
+    assert(await getSession('round-trip') === null, 'deleted Upstash sessions are no longer available');
+  } finally {
+    globalThis.fetch = originalFetch;
+    if (originalUrl === undefined) delete process.env.UPSTASH_REDIS_REST_URL;
+    else process.env.UPSTASH_REDIS_REST_URL = originalUrl;
+    if (originalToken === undefined) delete process.env.UPSTASH_REDIS_REST_TOKEN;
+    else process.env.UPSTASH_REDIS_REST_TOKEN = originalToken;
+  }
 }
 
 async function verifyGitHubTokenForwarding() {

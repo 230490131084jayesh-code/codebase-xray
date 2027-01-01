@@ -2,6 +2,7 @@ import express from 'express';
 import multer from 'multer';
 import AdmZip from 'adm-zip';
 import fs from 'fs/promises';
+import os from 'os';
 import path from 'path';
 import { v4 as uuidv4 } from 'uuid';
 import { runFullAnalysis } from '../analyzer/orchestrator/index.js';
@@ -10,7 +11,9 @@ import { createSession, getSession } from '../analyzer/sessionStore.js';
 import { fetchGitHubRepo, cleanupGitHubRepo } from '../analyzer/utils/githubFetcher.js';
 
 const router = express.Router();
-const WORK_DIR = process.env.WORK_DIR || './.workdir';
+const WORK_DIR = process.env.WORK_DIR || (process.env.VERCEL
+  ? path.join(os.tmpdir(), 'codebase-xray')
+  : './.workdir');
 const MAX_UPLOAD_MB = Number(process.env.MAX_UPLOAD_MB || 50);
 
 const upload = multer({
@@ -109,7 +112,7 @@ router.post('/', upload.single('codebase'), async (req, res, next) => {
       file.content = await readFileSafe(file.absPath);
     }
 
-    createSession(sessionId, { rootDir: extractDir, files, analysis });
+    await createSession(sessionId, { rootDir: extractDir, files, analysis });
 
     res.json({ sessionId, ...analysis });
   } catch (err) {
@@ -138,36 +141,44 @@ function discardGitHubTokenHeader(req) {
   }
 }
 
-router.get('/:sessionId/source', (req, res) => {
-  const session = getSession(req.params.sessionId);
-  if (!session) return res.status(404).json({ error: 'Session not found or expired.' });
+router.get('/:sessionId/source', async (req, res, next) => {
+  try {
+    const session = await getSession(req.params.sessionId);
+    if (!session) return res.status(404).json({ error: 'Session not found or expired.' });
 
-  const filePath = String(req.query.file || '').replace(/\\/g, '/');
-  const line = Number(req.query.line);
-  if (!filePath || !Number.isInteger(line) || line < 1) {
-    return res.status(400).json({ error: 'A file path and positive line number are required.' });
+    const filePath = String(req.query.file || '').replace(/\\/g, '/');
+    const line = Number(req.query.line);
+    if (!filePath || !Number.isInteger(line) || line < 1) {
+      return res.status(400).json({ error: 'A file path and positive line number are required.' });
+    }
+
+    const file = session.files.find((candidate) => candidate.relPath.replace(/\\/g, '/') === filePath);
+    if (!file) return res.status(404).json({ error: 'Source file not found in this analysis.' });
+
+    const content = file.content ?? null;
+    if (content === null) {
+      return res.status(404).json({ error: 'Source text is unavailable for this file.' });
+    }
+
+    const source = content.split(/\r?\n/)[line - 1];
+    if (source === undefined) {
+      return res.status(404).json({ error: 'Source line not found.' });
+    }
+    res.json({ file: filePath, line, source });
+  } catch (err) {
+    next(err);
   }
-
-  const file = session.files.find((candidate) => candidate.relPath.replace(/\\/g, '/') === filePath);
-  if (!file) return res.status(404).json({ error: 'Source file not found in this analysis.' });
-
-  const content = file.content ?? null;
-  if (content === null) {
-    return res.status(404).json({ error: 'Source text is unavailable for this file.' });
-  }
-
-  const source = content.split(/\r?\n/)[line - 1];
-  if (source === undefined) {
-    return res.status(404).json({ error: 'Source line not found.' });
-  }
-  res.json({ file: filePath, line, source });
 });
 
 // GET /api/analyze/:sessionId  - re-fetch a previous analysis result
-router.get('/:sessionId', (req, res) => {
-  const session = getSession(req.params.sessionId);
-  if (!session) return res.status(404).json({ error: 'Session not found or expired.' });
-  res.json({ sessionId: req.params.sessionId, ...session.analysis });
+router.get('/:sessionId', async (req, res, next) => {
+  try {
+    const session = await getSession(req.params.sessionId);
+    if (!session) return res.status(404).json({ error: 'Session not found or expired.' });
+    res.json({ sessionId: req.params.sessionId, ...session.analysis });
+  } catch (err) {
+    next(err);
+  }
 });
 
 export default router;

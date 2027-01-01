@@ -13,7 +13,7 @@ router.post('/', async (req, res, next) => {
       return res.status(400).json({ error: 'sessionId and message are required.' });
     }
 
-    const session = getSession(sessionId);
+    const session = await getSession(sessionId);
     if (!session) {
       return res.status(404).json({ error: 'Session not found or expired. Re-run analysis first.' });
     }

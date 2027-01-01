@@ -7,7 +7,7 @@ const router = express.Router();
 // POST /api/docs/:sessionId/generate   body: { useAI?: boolean }
 router.post('/:sessionId/generate', async (req, res, next) => {
   try {
-    const session = getSession(req.params.sessionId);
+    const session = await getSession(req.params.sessionId);
     if (!session) return res.status(404).json({ error: 'Session not found or expired.' });
 
     const useAI = req.body?.useAI !== false;
